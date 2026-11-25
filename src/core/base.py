@@ -78,6 +78,14 @@ class BaseOrg(BaseStateVar):
         self.smoothed_P_to_Nf_ratio = None
         self.smoothed_Si_to_Nf_ratio = None
 
+        # Organic matter held in the bed active layer [mmol m-2], when the coupled aggregate has one
+        # (Macroflocs organic_bed_mass, see _exchange_with_bed), and its remineralization in the bed,
+        # returned to the nutrient pools [mmol m-3 d-1]
+        self.bed_C = self.bed_N = self.bed_P = self.bed_Si = None
+        self.bed_remineralization = Elms()
+        self.bed_remineralization.C = self.bed_remineralization.N = 0.
+        self.bed_remineralization.P = self.bed_remineralization.Si = 0.
+
         self.C_sources = None
         self.N_sources = None
         self.Chl_sources = None
@@ -228,6 +236,10 @@ class BaseOrg(BaseStateVar):
         Nf = self.coupled_aggregate.numconc
         pools = {'C': self.C, 'N': self.N, 'P': self.P, 'Si': self.Si}
 
+        if getattr(self.coupled_aggregate, 'organic_bed_mass', None):
+            self._exchange_with_bed(pools, (self.coupled_aggregate.sink_sedimentation / Nf * conv) if Nf > 0 else 0.0)
+            return
+
         # Update smoothed ratios (EWMA filter: alpha=0 -> fixed, alpha>0 -> adaptive)
         # Ratios based on fraction forming organo-mineral aggregates
         if Nf > 0 and self.resusp_ewma_alpha > 0:
@@ -253,6 +265,65 @@ class BaseOrg(BaseStateVar):
             resusp = (self.coupled_aggregate.source_resuspension * conv * ratio) \
                 if ratio is not None else 0.0
             setattr(loss, cur, settling_rate * pool * self.organomin_coupling_fraction - resusp)
+
+    def _exchange_with_bed(self, pools, settling_rate):
+        """Conservative exchange of floc-bound organic matter with a bed active layer.
+
+        The EWMA above remembers the composition of the SUSPENDED flocs, averaged over time; the
+        bed can then return more matter than it received (erosion at peak flow, when flocs are
+        small, of material credited with the content of an average floc). Here the bed is an
+        active layer of fixed mineral mass L (Macroflocs organic_bed_mass [kg m-2]) holding an
+        explicit inventory of each organic currency [mmol m-2]:
+            d(bed)/dt = deposition - eroded fraction x bed - remineralization
+        - deposition: the bound fraction of the pool settles at the specific rate of the flocs;
+        - erosion takes the organic matter in proportion to the eroded MINERAL mass, i.e. at the
+          composition of what was deposited, weighted by the deposition flux (no matter is created);
+        - remineralization in the bed at the rates of the water-column closure (k_remin x limT of the
+          coupled remineralization products, remin_C_ratio for C), returned to the nutrient pools
+          (bed_remineralization). Components without remineralization products only store and return.
+        L sets the memory of the bed: L / (deposition flux) ~ 0.7 d at 0.2 kg m-2 in the REF.
+        """
+        agg = self.coupled_aggregate
+        pr = agg._processes
+        conv, h, dt = agg.time_conversion_factor, pr.water_depth_at_t, self.setup.dt
+        layer = agg.organic_bed_mass / pr.m_P                           # [flocculi m-2]
+        eroded = pr.resuspension_flocculi * conv * h / layer            # [d-1] of the layer
+        f = self.organomin_coupling_fraction
+        rates = self._remineralization_rates()
+        loss, bed_remin = self.sink_vertical_loss, self.bed_remineralization
+        for cur, pool in pools.items():
+            if pool is None:
+                setattr(loss, cur, 0.)
+                setattr(bed_remin, cur, 0.)
+                continue
+            bed = getattr(self, f'bed_{cur}')
+            if bed is None:     # seeded with the bound composition of the suspended flocs
+                bed = layer * f * pool / pr.micro_in_macro.numconc
+            out = eroded + rates.get(cur, 0.)                           # [d-1]
+            scale = min(1., 1. / (out * dt)) if out > 0 else 1.         # never more than the layer holds
+            deposition = settling_rate * pool * f                       # [mmol m-3 d-1]
+            resuspension = scale * eroded * bed / h                     # [mmol m-3 d-1]
+            remin = scale * rates.get(cur, 0.) * bed                    # [mmol m-2 d-1]
+            setattr(loss, cur, deposition - resuspension)
+            setattr(bed_remin, cur, remin / h)
+            setattr(self, f'bed_{cur}', bed + dt * ((deposition - resuspension) * h - remin))
+
+    def _remineralization_rates(self):
+        """Specific remineralization rates [d-1] per currency, from the coupled remineralization
+        products: k_remin x limT for N (NH4), P (DIP), Si (DSi), and remin_C_ratio x the N rate
+        for C (only for a component carrying N). Empty without products."""
+        rates = {}
+        for product in (getattr(self, 'coupled_remin_products', None) or ()):
+            rate = getattr(product, 'remineralization_rate', 0.)
+            if rate > 0:
+                if product.name == 'NH4' and self.N is not None:
+                    rates['N'] = rate
+                    rates['C'] = product.remin_C_ratio * rate
+                elif product.name == 'DIP':
+                    rates['P'] = rate
+                elif product.name == 'DSi':
+                    rates['Si'] = rate
+        return rates
 
     def update_val(self, C,
                    N=None,

@@ -256,19 +256,11 @@ class DOM(BaseOrg):
             self.sink_ingestion.P = 0.
 
     def get_sink_remineralization(self, t=None):
-        """Calculate remineralization sinks for Kerimoglu22 formulation."""
-        self.sink_remineralization.C = 0.
-        self.sink_remineralization.N = 0.
-        self.sink_remineralization.P = 0.
-
-        if self.coupled_remin_products is not None:
-            for product in self.coupled_remin_products:
-                if product.name == 'NH4' and self.N is not None:
-                    self.sink_remineralization.N = product.remineralization_rate * self.N
-                    self.sink_remineralization.C = (product.remin_C_ratio *
-                                                    product.remineralization_rate * self.C)
-                elif product.name == 'DIP' and self.P is not None:
-                    self.sink_remineralization.P = product.remineralization_rate * self.P
+        """Remineralization closure: k_remin x limT of the coupled products (BaseOrg._remineralization_rates)."""
+        rates = self._remineralization_rates()
+        for cur in ('C', 'N', 'P'):         # no Si in DOM
+            pool = getattr(self, cur)
+            setattr(self.sink_remineralization, cur, rates[cur] * pool if cur in rates and pool is not None else 0.)
 
     def get_sink_breakdown(self, t_idx=None):
         """Calculate breakdown sinks"""

@@ -419,14 +419,14 @@ ref_values = {
     'Microflocs+deltaFymax': {
         # 'reference_value': 1e-9,
         'symbol': 'Δ F_{y}^{max} ',
-        'units': '---',
-        'complete_name': "Max TEP-increased Floc strength"
+        'units': 'N',
+        'complete_name': "Max TEP-increased Floc strength [N]"
     },
     'Microflocs+nf_fractal_dim': {
         'reference_value': 2.1,
         'symbol': 'n_f',
         'units': '-',
-        'complete_name': "Fractal dimension of macroflocs [-]"
+        'complete_name': "Fractal dimension of flocs [-]"
     },
     'Microflocs+delta_nf_fractal_dim': {
         'reference_value': 0.,
@@ -481,7 +481,7 @@ ref_values = {
         'reference_value': 0.1,
         'symbol': 'f',
         'units': '-',
-        'complete_name': "Fraction of microflocs by breakage [-]"
+        'complete_name': "Fraction of flocculi by breakage [-]"
     },
     'Microflocs+efficiency_break': {
         'reference_value': 1.5e-4,
@@ -502,6 +502,18 @@ ref_values = {
         'symbol': 'rate_{resusp}',
         'units': '[]',
         'complete_name': "Resuspension rate"
+    },
+    'Macroflocs+organic_bed_mass': {
+        'reference_value': 0.5,
+        'symbol': 'L_{bed}',
+        'units': 'kg m-2',
+        'complete_name': "Mineral mass of the bed active layer"
+    },
+    'Macroflocs+resuspension_mass_rate': {
+        'reference_value': 1.4e-5,
+        'symbol': 'M_m',
+        'units': 'kg m-2 s-1',
+        'complete_name': "Erosion rate (mass)"
     },
     'Macroflocs+resusp_ewma_alpha': {
         'reference_value': 0.,
@@ -826,41 +838,41 @@ doutput = {"Phy_C": {'units': 'mmol C m-3',
                        'oprt': 'POC/PON',
                        'longname': 'POC:PON'},
            "Microflocs_numconc": {'units': 'm-3',
-                                  'cleanname': 'Microflocs',
+                                  'cleanname': 'Flocculi',
                                   'munits': 'm-3',
-                                  'longname': 'Microflocs',
+                                  'longname': 'Flocculi',
                                   'plt_ylim': [0, 1e12]},
 
            "Macroflocs_numconc": {'units': 'm-3',
-                                  'cleanname': 'Macroflocs',
+                                  'cleanname': 'Flocs',
                                   'munits': 'm-3',
-                                  'longname': 'Macroflocs',
+                                  'longname': 'Flocs',
                                   'plt_ylim': [0, 1e10]},
            "Micro_in_Macro_numconc": {'units': 'm-3',
-                                      'cleanname': 'Microflocs in flocs',
+                                      'cleanname': 'Flocculi in flocs',
                                       'munits': 'm-3',
-                                      'longname': 'Microflocs in flocs',
+                                      'longname': 'Flocculi in flocs',
                                       'plt_ylim': [0, 1e12]},
 
            "Microflocs_massconcentration": {'units': 'mg l-1',
-                                            'cleanname': 'MassConcentration_{free microflocs}',
+                                            'cleanname': r'MassConcentration_{free\ flocculi}',
                                             'trsfrm': 1e3,
-                                            'longname': 'Free Microflocs mass concentration',
+                                            'longname': 'Free flocculi mass concentration',
                                             'plt_ylim': [0, 90]},
            "Micro_in_Macro_massconcentration": {'units': 'mg l-1',
-                                                'cleanname': 'MassConcentration_{microflocs in flocs}',
+                                                'cleanname': r'MassConcentration_{flocculi\ in\ flocs}',
                                                 'trsfrm': 1e3,
-                                                'longname': 'Microflocs in flocs mass concentration',
+                                                'longname': 'Flocculi in flocs mass concentration',
                                                 'plt_ylim': [0, 90]},
            "Phy_coupled_Microflocs_massconcentration": {'units': 'mg l-1',
-                                            'cleanname': 'MassConcentration_{free microflocs}',
+                                            'cleanname': r'MassConcentration_{free\ flocculi}',
                                             'trsfrm': 1e3,
-                                            'longname': 'Free Microflocs mass concentration',
+                                            'longname': 'Free flocculi mass concentration',
                                             'plt_ylim': [0, 90]},
            "Phy_coupled_Micro_in_Macro_massconcentration": {'units': 'mg l-1',
-                                            'cleanname': 'MassConcentration_{microflocs in flocs}',
+                                            'cleanname': r'MassConcentration_{flocculi\ in\ flocs}',
                                             'trsfrm': 1e3,
-                                            'longname': 'Microflocs in flocs mass concentration',
+                                            'longname': 'Flocculi in flocs mass concentration',
                                             'plt_ylim': [0, 90]},
 
            "SPMC": {'units': 'mg l-1',
@@ -869,7 +881,7 @@ doutput = {"Phy_C": {'units': 'mmol C m-3',
                     'oprt': 'Micro_in_Macro_massconcentration + Microflocs_massconcentration',
                     'longname': 'Suspended Particulate Matter Concentration',
                     'plt_ylim': [0, 400]},
-           "Macroflocs_fyflocstrength": {'units': '-',
+           "Macroflocs_fyflocstrength": {'units': 'N',
                                          'cleanname': 'F_y floc strenght',
                                          'longname': 'Yield Floc strength'},
            "Macroflocs_diam": {'units': 'µm',
@@ -1004,22 +1016,22 @@ doutput = {"Phy_C": {'units': 'mmol C m-3',
                                 'oprt': "model.components['Phy'].spm_surface_ratio * ("
                                         "model.components['Microflocs'].eps_kd * Microflocs_massconcentration "
                                         "+ model.components['Micro_in_Macro'].eps_kd * Micro_in_Macro_massconcentration)",
-                                'longname': 'Light attenuation from mineral flocs (free microflocs + microflocs-in-macroflocs)',
+                                'longname': 'Light attenuation from mineral flocs (free flocculi + flocculi in flocs)',
                                 'cleanname': 'k_d^{Flocs}'},
 
            "kd_contrib_Microflocs": {'units': 'm^{-1}',
                                      'munits': 'm^{-1}',
                                      'oprt': "model.components['Phy'].spm_surface_ratio "
                                              "* model.components['Microflocs'].eps_kd * Microflocs_massconcentration",
-                                     'longname': 'Light attenuation from free Microflocs (SPM)',
-                                     'cleanname': 'k_d^{Microflocs}'},
+                                     'longname': 'Light attenuation from free flocculi (SPM)',
+                                     'cleanname': 'k_d^{Flocculi}'},
 
            "kd_contrib_Micro_in_Macro": {'units': 'm^{-1}',
                                          'munits': 'm^{-1}',
                                          'oprt': "model.components['Phy'].spm_surface_ratio "
                                                  "* model.components['Micro_in_Macro'].eps_kd * Micro_in_Macro_massconcentration",
-                                         'longname': 'Light attenuation from Microflocs in Macroflocs (SPM)',
-                                         'cleanname': 'k_d^{Micro in Macro}'},
+                                         'longname': 'Light attenuation from flocculi in flocs (SPM)',
+                                         'cleanname': r'k_d^{Flocculi\ in\ flocs}'},
 
            "Phy_lim_N": {'units': '-',
                          'munits': '-',
@@ -1183,7 +1195,7 @@ doutput = {"Phy_C": {'units': 'mmol C m-3',
                                    'cleanname': 'α',
                                    # 'plt_ylim': [0, 0.005]
                                 },
-"Microflocs_fyflocstrength": {'units': '-',
+"Microflocs_fyflocstrength": {'units': 'N',  # force: mu*G*D_F^2/F_y dimensionless (Lee 2011 Table 3 wrongly reads Pa)
                                          'cleanname': 'F_y',
                                          'longname': 'Yield Floc strength',
                                    # 'plt_ylim': [1e-12, 1e-11]
@@ -1206,7 +1218,7 @@ doutput = {"Phy_C": {'units': 'mmol C m-3',
 
            "Macroflocs_Ncnum": {'units': '-',
                                 'munits': '-',
-                                'longname': 'Number of microflocs per macrofloc',
+                                'longname': 'Number of flocculi per floc',
                                 'cleanname': 'N_c',
                                 'plt_ylim': [0, 1000]},
 
