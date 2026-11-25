@@ -145,8 +145,10 @@ class DIM(BaseStateVar):
     def get_source_remineralization(self, t=None):
         """Calculate remineralization sources for Kerimoglu22 formulation."""
         if self.coupled_remin_sources is not None:
-            self.source_remineralization = fns.get_all_contributors(
-                self.coupled_remin_sources, 'sink_remineralization', REMIN_CURRENCY[self.name])
+            # in the water column, plus in the bed for the matter held there (BaseOrg._exchange_with_bed)
+            self.source_remineralization = (
+                fns.get_all_contributors(self.coupled_remin_sources, 'sink_remineralization', REMIN_CURRENCY[self.name])
+                + fns.get_all_contributors(self.coupled_remin_sources, 'bed_remineralization', REMIN_CURRENCY[self.name]))
         else:
             self.source_remineralization = 0.
 

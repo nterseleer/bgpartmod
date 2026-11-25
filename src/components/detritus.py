@@ -311,21 +311,11 @@ class Detritus(BaseOrg):
             self.sink_ingestion.Si = sum([c.source_ingestion.Si[self.name] for c in self.coupled_consumers])
 
     def get_sink_remineralization(self, t=None):
-        self.sink_remineralization.C = 0.
-        self.sink_remineralization.N = 0.
-        self.sink_remineralization.P = 0.
-        self.sink_remineralization.Si = 0.
-
-        if self.coupled_remin_products is not None:
-            for product in self.coupled_remin_products:
-                if hasattr(product, 'remineralization_rate') and product.remineralization_rate > 0:
-                    if product.name == 'NH4' and self.N is not None:
-                        self.sink_remineralization.N = product.remineralization_rate * self.N
-                        self.sink_remineralization.C = (product.remin_C_ratio *
-                                                        product.remineralization_rate * self.C)
-                    elif product.name == 'DIP' and self.P is not None:
-                        self.sink_remineralization.P = product.remineralization_rate * self.P
-                    elif product.name == 'DSi' and self.Si is not None:
-                        self.sink_remineralization.Si = product.remineralization_rate * self.Si
+        """Remineralization closure: k_remin x limT of the coupled products (BaseOrg._remineralization_rates),
+        also applied to the matter held in the bed (BaseOrg._exchange_with_bed)."""
+        rates = self._remineralization_rates()
+        for cur in ('C', 'N', 'P', 'Si'):
+            pool = getattr(self, cur)
+            setattr(self.sink_remineralization, cur, rates[cur] * pool if cur in rates and pool is not None else 0.)
 
 

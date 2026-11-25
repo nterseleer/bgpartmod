@@ -24,11 +24,15 @@ plotting = {
 # be cropped or restarted from, otherwise the restart re-seeds the ratio from the
 # instantaneous C/Nf and drifts.
 smoothed_ratios = {
-    'TEPC': {'diagnostics': ['smoothed_C_to_Nf_ratio']},
+    'TEPC': {'diagnostics': ['smoothed_C_to_Nf_ratio', 'bed_C']},
     'DetL': {'diagnostics': ['smoothed_C_to_Nf_ratio', 'smoothed_N_to_Nf_ratio',
-                             'smoothed_P_to_Nf_ratio', 'smoothed_Si_to_Nf_ratio']},
+                             'smoothed_P_to_Nf_ratio', 'smoothed_Si_to_Nf_ratio',
+                             'bed_C', 'bed_N', 'bed_P', 'bed_Si']},
     'DetS': {'diagnostics': ['smoothed_C_to_Nf_ratio', 'smoothed_N_to_Nf_ratio',
-                             'smoothed_P_to_Nf_ratio', 'smoothed_Si_to_Nf_ratio']},
+                             'smoothed_P_to_Nf_ratio', 'smoothed_Si_to_Nf_ratio',
+                             'bed_C', 'bed_N', 'bed_P', 'bed_Si']},
     'BacA': {'diagnostics': ['smoothed_C_to_Nf_ratio', 'smoothed_N_to_Nf_ratio',
-                             'smoothed_P_to_Nf_ratio']},
+                             'smoothed_P_to_Nf_ratio', 'bed_C', 'bed_N', 'bed_P']},
 }
+# (bed_* : inventaire organique de la couche de fond, mmol m-2, si Macroflocs organic_bed_mass est
+# defini ; NaN sinon. Etat cache au meme titre que les rapports lisses.)

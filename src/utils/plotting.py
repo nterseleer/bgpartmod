@@ -128,10 +128,18 @@ OBS_STAT_SUFFIXES = ('_std',) + tuple(f'_p{p}' for p in OBS_PERCENTILES)
 OBS_SPREAD_LABELS = {'pctl': f'{OBS_PERCENTILES[0]}th-{OBS_PERCENTILES[1]}th percentiles',
                      'std': '±1 SD'}
 
+# Conversion envelope of an observation: <var>_conv_lo / <var>_conv_hi, the value converted with the
+# lowest / highest plausible conversion factor (systematic uncertainty, e.g. TEP from xanthan-gum
+# equivalents to carbon), added at load by observations.Obs and drawn as a band behind the obs.
+OBS_ENVELOPE_SUFFIXES = ('_conv_lo', '_conv_hi')
+OBS_ENVELOPE_LABEL = 'Conversion range'
+OBS_ENVELOPE_STYLE = {'color': '0.85', 'linewidth': 0, 'zorder': 0}
+
 
 def is_obs_stat_column(col: str) -> bool:
-    """True for the dispersion columns attached to an observed variable (_std, _p16, _p84)."""
-    return col.endswith(OBS_STAT_SUFFIXES)
+    """True for the columns attached to an observed variable: dispersion (_std, _p16, _p84) or
+    conversion envelope (_conv_lo, _conv_hi)."""
+    return col.endswith(OBS_STAT_SUFFIXES + OBS_ENVELOPE_SUFFIXES)
 
 
 def obs_yerr(df: pd.DataFrame, var: str, spread: Optional[str] = None,
@@ -522,6 +530,15 @@ def plot_variable(
         elif not is_calibrated and obs_kwargs_non_calibrated is not None:
             final_obs_style.update(obs_kwargs_non_calibrated)
 
+        # Conversion envelope (OBS_ENVELOPE_SUFFIXES), behind everything: drawn between the obs
+        # bins only (the model/obs merge holds the obs on their own dates, NaN elsewhere)
+        low_col, high_col = (f'{var_name}{s}' for s in OBS_ENVELOPE_SUFFIXES)
+        if low_col in merged_data.columns and high_col in merged_data.columns:
+            envelope = merged_data[[low_col, high_col]].dropna()
+            ax.fill_between(envelope.index, envelope[low_col], envelope[high_col],
+                            label=OBS_ENVELOPE_LABEL if add_labels else '_' + OBS_ENVELOPE_LABEL,
+                            **OBS_ENVELOPE_STYLE)
+
         # Error bars when the observation carries a dispersion (percentiles or std), markers alone
         # otherwise (errorbar with yerr=None: same styles, whereas scatter rejects markersize & co.)
         yerr = obs_yerr(merged_data, var_name, obs_spread, mean_col=f'{var_name}_OBS')
@@ -781,6 +798,7 @@ def plot_results(
         tight_layout: bool = True,
         hspace: Optional[float] = None,
         wspace: Optional[float] = None,
+        ylim_from_zero: bool = False,
         fold_axis_factors: bool = False,
         save: bool = False,
         filename: Optional[str] = None,
@@ -832,6 +850,8 @@ def plot_results(
         tight_layout: Whether to apply tight_layout for better spacing
         hspace: Height space between subplots (None = matplotlib default)
         wspace: Width space between subplots (None = matplotlib default)
+        ylim_from_zero: Start every y axis at zero once all layers are drawn (see
+            anchor_ylim_at_zero), as expected in a publication.
         fold_axis_factors: Move each y-axis multiplier ('1e11') from its floating text
             above the panel into the ylabel (see fold_axis_factor). Recommended for
             stacked/compact figures, where that text otherwise sits between two panels.
@@ -977,6 +997,8 @@ def plot_results(
             axes[i].xaxis.set_major_formatter(mdates.DateFormatter(date_format))
             for label in axes[i].get_xticklabels():
                 label.set_rotation(xlabel_rotation)
+            if ylim_from_zero:
+                anchor_ylim_at_zero(axes[i])
             if subplot_labels:
                 add_subplot_label(axes[i], i, position=label_position, fontsize=subplot_label_fontsize)
         else:
@@ -1005,18 +1027,17 @@ def plot_results(
             handles.append(patch)
             labels.append('Variability')
 
-        # Add observations if present (check all subplots)
+        # Add observations, and their conversion envelope, if present in any subplot
         if layer_merged is not None and len(axes) > 0:
-            # Look for observations in any subplot
-            for ax in axes:
-                if hasattr(ax, 'get_legend_handles_labels'):
+            for wanted in ('Observations', OBS_ENVELOPE_LABEL):
+                for ax in axes:
+                    if not hasattr(ax, 'get_legend_handles_labels'):
+                        continue
                     h, l = ax.get_legend_handles_labels()
-                    for handle, label in zip(h, l):
-                        if 'Observations' in label and 'Observations' not in labels:
-                            handles.append(handle)
-                            labels.append('Observations')
-                            break
-                    if 'Observations' in labels:
+                    match = next((handle for handle, label in zip(h, l) if wanted in label), None)
+                    if match is not None:
+                        handles.append(match)
+                        labels.append(wanted)
                         break
 
         # Create the legend
@@ -1822,8 +1843,10 @@ def plot_kd_contributions_stacked(model_output, kd_contrib_vars=None, relative=F
     for var in available_vars:
         label = var.replace('kd_contrib_', '')
         # Special formatting for certain components
-        if label == 'Micro_in_Macro':
-            label = 'Microflocs in Macroflocs'
+        if label == 'Microflocs':
+            label = 'Flocculi'
+        elif label == 'Micro_in_Macro':
+            label = 'Flocculi in flocs'
         elif label == 'Flocs':
             label = 'Mineral flocs'
         labels.append(label)
@@ -2142,6 +2165,19 @@ def plot_par_vs_depth(
         save_figure(fig, filename=filename, figdir=figdir, add_timestamp=fnametimestamp)
 
     return fig, ax
+
+
+def anchor_ylim_at_zero(ax: plt.Axes) -> plt.Axes:
+    """Start the y axis at zero, keeping the autoscaled top.
+
+    Call once everything is drawn on `ax` (set_ylim freezes the y autoscale) and before
+    fold_axis_factor (the multiplier depends on the limits). Left alone when the axis
+    carries negative data (a signed quantity would be clipped), is inverted (depth) or
+    is not linear (a log axis cannot reach zero).
+    """
+    if ax.get_yscale() == 'linear' and not ax.yaxis_inverted() and ax.dataLim.ymin >= 0:
+        ax.set_ylim(bottom=0)
+    return ax
 
 
 def fold_axis_factor(ax: plt.Axes, axis: str = 'y') -> plt.Axes:

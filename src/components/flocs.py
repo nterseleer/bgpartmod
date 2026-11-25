@@ -57,8 +57,24 @@ class FlocProcesses:
     (Flocs.get_sources / get_sinks).
 
     Shared by the three pools (Flocs._processes). Its parameters are those configured on
-    Microflocs, except the vertical exchange ones (resuspension_rate, apply_settling), which
-    are configured on Macroflocs.
+    Microflocs, except the vertical exchange ones (resuspension_mode, resuspension_rate,
+    resuspension_mass_rate, apply_settling), which are configured on Macroflocs.
+
+    Resuspension, with the excess shear stress EF = max(0, tau_b/tau_cr - 1) of Partheniades
+    (1965), in one of two modes (Macroflocs resuspension_mode):
+      'number'  the bed returns resuspension_rate * EF flocs [# m-2 s-1], each with the N_c
+                of the suspended ones: the eroded MASS follows the suspended floc size, and
+                at equilibrium SPM ~ EF * mu * D_F (a larger floc lifts more mass per
+                erosion than it removes by settling faster).
+      'mass'    the bed returns a MASS resuspension_mass_rate * EF [kg m-2 s-1], a property
+                of the bed, which takes the suspended floc size within minutes (Tran and
+                Strom, 2019): EF * M_m / (N_c m_P) flocs of N_c flocculi each. At
+                equilibrium SPM ~ EF / W_s, the classical form.
+    In both modes a resuspended floc carries the current N_c, so vertical exchange never
+    changes N_c. The organic matter bound to flocs follows them to the bed and back
+    (BaseOrg.get_sink_vertical_loss): through an EWMA of its content per floc (default), or,
+    with Macroflocs organic_bed_mass set, through a bed active layer that returns it in
+    proportion to the eroded mineral mass and remineralizes it (BaseOrg._exchange_with_bed).
     """
 
     # Properties of the floc population that every pool reports as a diagnostic
@@ -100,7 +116,12 @@ class FlocProcesses:
         self.efficiency_break = master.efficiency_break
         self.D_p = master.d_p_microflocdiam
 
+        self.resuspension_mode = macro.resuspension_mode
         self.resuspension_rate = macro.resuspension_rate
+        self.resuspension_mass_rate = macro.resuspension_mass_rate
+        self.vertical_exchange = (self.resuspension_mass_rate if self.resuspension_mode == 'mass'
+                                  else self.resuspension_rate) > 0
+        self.m_P = np.pi / 6. * master.density * self.D_p ** 3   # [kg] mass of one flocculus
         self.apply_settling = macro.apply_settling
         # Winterwerp settling velocity, the part independent of the viscosity (which
         # varies with T, Sharqawy et al. 2010): (1/18) g (rho_s - rho_w)
@@ -188,10 +209,15 @@ class FlocProcesses:
         self.settling_vel_base = self.settling_vel = (
             self.settling_constant / mu * D_P ** (3.0 - n_f) * self.D_F ** (n_f - 1.0)
             * self.apply_settling)
-        if self.resuspension_rate > 0:
+        if self.vertical_exchange:
             self.sedimentation = self.settling_vel * N_F / h
             self.erosion_factor = max(0.0, tau_b / tau_cr - 1.0)
-            self.resuspension = self.resuspension_rate * self.erosion_factor / h
+            if self.resuspension_mode == 'mass':
+                # the eroded mass, repacked into flocs of the suspended size
+                self.resuspension = (self.resuspension_mass_rate * self.erosion_factor
+                                     / (self.m_P * N_c * h))
+            else:
+                self.resuspension = self.resuspension_rate * self.erosion_factor / h
         else:
             # No resuspension: no vertical exchange at all
             self.sedimentation = self.resuspension = self.erosion_factor = 0.0
@@ -231,6 +257,13 @@ class FlocProcesses:
 
 
 class Flocs(BaseStateVar):
+    # Class-level defaults of the parameters added on 2026-11-25: a simulation pickled before
+    # them still binds its FlocProcesses (resuspension in number of flocs, as it was run).
+    resuspension_mode = 'number'
+    resuspension_mass_rate = 0.
+    organic_bed_mass = None
+
+    RESUSPENSION_MODES = ('number', 'mass')
 
     def __init__(self,
                  name,
@@ -274,11 +307,15 @@ class Flocs(BaseStateVar):
                  K_glue = None,            # [mmol m-3] Half-saturation for TEP effect
                  prescribe_tep_from_setup = False,  # [-] Use prescribed TEP from Setup instead of coupled_glue
                  #
-                 resuspension_rate = 0.,   # [# m-2 s-1 Pa-1] Erosion rate constant (0 = no vertical exchange)
+                 resuspension_mode = 'number',  # 'number' (flocs) or 'mass' (Partheniades): see FlocProcesses
+                 resuspension_rate = 0.,   # [# m-2 s-1] Erosion rate in flocs, 'number' mode (0 = no vertical exchange)
+                 resuspension_mass_rate = 0.,  # [kg m-2 s-1] Erosion rate in mass, 'mass' mode (0 = no vertical exchange)
                  apply_settling = True, # Boolean. Whether to apply sediment settling
 
                  # Vertical coupling parameters for BGC components
                  resusp_ewma_alpha = 0.0,  # [-] α=0: fixed ratio (Option A), α>0: adaptive smoothing (Option B1)
+                 organic_bed_mass = None,  # [kg m-2] Mineral mass of the bed active layer holding the floc-bound
+                                           # organic matter (BaseOrg._exchange_with_bed); None: EWMA above
                  organomin_coupling_fraction = 1.0,  # [-] Fraction forming organo-mineral aggregates
 
                  # Light attenuation by SPM: 0.066 [m-1 (mg l-1)-1] converted to model units
@@ -359,9 +396,15 @@ class Flocs(BaseStateVar):
         self.f_frac_floc_break = f_frac_floc_break
         self.efficiency_break = efficiency_break
 
+        if resuspension_mode not in self.RESUSPENSION_MODES:
+            raise ValueError(f"resuspension_mode must be one of {self.RESUSPENSION_MODES}, "
+                             f"not {resuspension_mode!r}")
+        self.resuspension_mode = resuspension_mode
         self.resuspension_rate = resuspension_rate
+        self.resuspension_mass_rate = resuspension_mass_rate
         self.apply_settling = apply_settling
         self.resusp_ewma_alpha = resusp_ewma_alpha
+        self.organic_bed_mass = organic_bed_mass
         self.organomin_coupling_fraction = organomin_coupling_fraction
 
         self.d_p_microflocdiam = d_p_microflocdiam
