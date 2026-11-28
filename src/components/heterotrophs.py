@@ -24,6 +24,8 @@ class Heterotrophs(BaseOrg):
                  A_E=0.65,  # [-] Activation energy for T scaling (Kerimoglu22)
                  T_ref=283.15,  # [K] Reference temperature (Kerimoglu22)
                  eps_kd=0.012,  # [m2 mmolC-1] Specific attenuation coefficient (Kerimoglu22)
+                 K_NH4_uptake=0.5,  # [mmolN m-3] Half-saturation cst for NH4 uptake (with coupled_nutrients; = phyto KNH4)
+                 K_DIP_uptake=0.05,  # [mmolP m-3] Half-saturation cst for DIP uptake (with coupled_nutrients; = phyto KDIP)
                  prescribe_aggregate_from_setup=False,  # Whether to use prescribed aggregate from Setup
                  prescribed_resusp_ewma_alpha=0.0,  # EWMA smoothing for prescribed aggregate coupling
                  prescribed_organomin_coupling_fraction=1.0,  # Organo-mineral coupling fraction for prescribed aggregate
@@ -70,6 +72,8 @@ class Heterotrophs(BaseOrg):
         self.A_E = A_E
         self.T_ref = T_ref
         self.eps_kd = eps_kd
+        self.K_NH4_uptake = K_NH4_uptake
+        self.K_DIP_uptake = K_DIP_uptake
         self.prescribe_aggregate_from_setup = prescribe_aggregate_from_setup
         self.prescribed_resusp_ewma_alpha = prescribed_resusp_ewma_alpha
         self.prescribed_organomin_coupling_fraction = prescribed_organomin_coupling_fraction
@@ -100,9 +104,25 @@ class Heterotrophs(BaseOrg):
         self.sink_remineralization.C = self.sink_remineralization.N = self.sink_remineralization.P = 0.
         self.sink_remineralization.Si = 0.
         self.coupled_remin_products = None
+        # Uptake of NH4 and DIP filling the stoichiometric deficit of growth, with coupled_nutrients (NH4, DIP)
+        self.source_uptake = Elms()
+        self.source_uptake.NH4 = self.source_uptake.N = self.source_uptake.P = 0.
+        self.coupled_nutrients = None
 
         # Coupling links
         self.coupled_aggregate = None  # Link to Macroflocs for vertical dynamics
+
+    def _max_uptake(self, pool_name, growth_C):
+        """Maximal uptake [mmol m-3 d-1] of NH4 or DIP (coupled_nutrients): the N or P deficit of the C-permitted
+        growth, times a Monod limitation by the nutrient. 0 without the coupling, or when the food covers it."""
+        if self.coupled_nutrients is None or pool_name not in self.coupled_nutrients:
+            return 0.
+        if pool_name == 'NH4':
+            deficit, K = self.QN * growth_C - self.eff_N * self.ing_N, self.K_NH4_uptake
+        else:
+            deficit, K = self.QP * growth_C - self.eff_P * self.ing_P, self.K_DIP_uptake
+        c = max(0., self.coupled_nutrients[pool_name].concentration)
+        return max(0., deficit) * c / (c + K)
 
     def _bed_remineralization_rates(self):
         """Constant QN and QP: the biomass held in the bed is mineralized at ONE rate for C, N and P, the N rate
@@ -114,11 +134,14 @@ class Heterotrophs(BaseOrg):
     def set_coupling(self, coupled_targets,
                      coupled_consumers=None,
                      coupled_aggregate=None,
-                     coupled_remin_products=None):
+                     coupled_remin_products=None,
+                     coupled_nutrients=None):
         # Coupling links
         self.coupled_targets = coupled_targets  # preys (for zooplankton), but can also be OM
         self.coupled_consumers = coupled_consumers
         self.coupled_remin_products = coupled_remin_products  # bed only (see __init__)
+        # NH4 and/or DIP -> nutrient uptake (see get_sources), by pool name
+        self.coupled_nutrients = {c.name: c for c in coupled_nutrients} if coupled_nutrients else None
 
         self._attach_aggregate(coupled_aggregate)
 
@@ -174,14 +197,23 @@ class Heterotrophs(BaseOrg):
         #   assimilated C = growth + R, assimilated N = QN * growth, assimilated P = QP * growth
         # When R exceeds eff_C * I_C (starvation), growth < 0: the N and P of the catabolised
         # biomass leave by the same route (negative net assimilation of N and P).
+        # With coupled_nutrients (option), NH4 and DIP uptake fill the N and P deficit of the C-permitted growth,
+        # up to deficit x Monod(nutrient): growth = min(gC, (eff_N I_N + U_N) / QN, (eff_P I_P + U_P) / QP), and
+        # the realised uptake is what the retained growth needs (nothing is taken up to be released).
         self.ing_C = sum(self.source_ingestion.C.values())
-        growth = self.eff_C * self.ing_C - self.sink_respiration.C
+        growth_C = self.eff_C * self.ing_C - self.sink_respiration.C
+        growth = growth_C
         if self.P is not None:
             self.ing_P = sum(self.source_ingestion.P.values())
-            growth = min(growth, self.eff_P * self.ing_P / self.QP)
+            growth = min(growth, (self.eff_P * self.ing_P + self._max_uptake('DIP', growth_C)) / self.QP)
         if self.N is not None:
             self.ing_N = sum(self.source_ingestion.N.values())
-            growth = min(growth, self.eff_N * self.ing_N / self.QN)
+            growth = min(growth, (self.eff_N * self.ing_N + self._max_uptake('NH4', growth_C)) / self.QN)
+        if self.coupled_nutrients is not None:
+            if self.N is not None and 'NH4' in self.coupled_nutrients:
+                self.source_uptake.N = self.source_uptake.NH4 = max(0., self.QN * growth - self.eff_N * self.ing_N)
+            if self.P is not None and 'DIP' in self.coupled_nutrients:
+                self.source_uptake.P = max(0., self.QP * growth - self.eff_P * self.ing_P)
 
         # SOURCE terms of the state equation
         self.source_ing_C_assimilated = growth + self.sink_respiration.C
@@ -193,11 +225,11 @@ class Heterotrophs(BaseOrg):
         # Remaining part to be distributed elsewhere
         self.source_ing_C_unassimilated = self.ing_C - self.source_ing_C_assimilated
         if self.N is not None:
-            self.source_ing_N_unassimilated = self.ing_N - self.source_ing_N_assimilated
+            self.source_ing_N_unassimilated = self.ing_N + self.source_uptake.N - self.source_ing_N_assimilated
             self.source_ing_N_unassimilated_to_dom = self.source_ing_N_unassimilated * self.f_unass_excr
             self.source_ing_N_unassimilated_to_dim = self.source_ing_N_unassimilated - self.source_ing_N_unassimilated_to_dom
         if self.P is not None:
-            self.source_ing_P_unassimilated = self.ing_P - self.source_ing_P_assimilated
+            self.source_ing_P_unassimilated = self.ing_P + self.source_uptake.P - self.source_ing_P_assimilated
             self.source_ing_P_unassimilated_to_dom = self.source_ing_P_unassimilated * self.f_unass_excr
             self.source_ing_P_unassimilated_to_dim = self.source_ing_P_unassimilated - self.source_ing_P_unassimilated_to_dom
         self.source_ing_C_unassimilated_to_dom = self.source_ing_C_unassimilated * self.f_unass_excr
