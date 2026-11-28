@@ -278,18 +278,24 @@ class BaseOrg(BaseStateVar):
         - deposition: the bound fraction of the pool settles at the specific rate of the flocs;
         - erosion takes the organic matter in proportion to the eroded MINERAL mass, i.e. at the
           composition of what was deposited, weighted by the deposition flux (no matter is created);
-        - remineralization in the bed at the rates of the water-column closure (k_remin x limT of the
-          coupled remineralization products, remin_C_ratio for C), returned to the nutrient pools
-          (bed_remineralization). Components without remineralization products only store and return.
+        - mineralization in the bed (_bed_remineralization_rates): N, P, Si at the rates of the
+          water-column closure, C with N; the inorganic products return to the nutrient pools
+          (bed_remineralization), C to the external DIC. Components without remineralization
+          products only store and return.
+        Column and bed exchange at the MEAN water depth (Setup base_water_depth): the 0D column, in
+        concentration and without a dilution term, holds C x mean depth per m2. The instantaneous
+        depth would weight the erosion, which peaks at the tidal extremes, by 1/h and create matter
+        (E[1/h] > 1/E[h]: ~ +4 % of the eroded matter at MOW1, h = 12.5 +/- 2.5 m). The eroded
+        fraction of the layer is the areal mineral flux (flocculi m-3 at the instantaneous depth).
         L sets the memory of the bed: L / (deposition flux) ~ 0.7 d at 0.2 kg m-2 in the REF.
         """
         agg = self.coupled_aggregate
         pr = agg._processes
-        conv, h, dt = agg.time_conversion_factor, pr.water_depth_at_t, self.setup.dt
+        conv, h, dt = agg.time_conversion_factor, self.setup.base_water_depth, self.setup.dt
         layer = agg.organic_bed_mass / pr.m_P                           # [flocculi m-2]
-        eroded = pr.resuspension_flocculi * conv * h / layer            # [d-1] of the layer
+        eroded = pr.resuspension_flocculi * conv * pr.water_depth_at_t / layer   # [d-1] of the layer
         f = self.organomin_coupling_fraction
-        rates = self._remineralization_rates()
+        rates = self._bed_remineralization_rates()
         loss, bed_remin = self.sink_vertical_loss, self.bed_remineralization
         for cur, pool in pools.items():
             if pool is None:
@@ -323,6 +329,16 @@ class BaseOrg(BaseStateVar):
                     rates['P'] = rate
                 elif product.name == 'DSi':
                     rates['Si'] = rate
+        return rates
+
+    def _bed_remineralization_rates(self):
+        """Specific mineralization rates [d-1] of the matter held in the bed: those of the water-column
+        closure for N, P, Si, and C at the N rate, so that the bed keeps the C:N of the deposited matter
+        instead of accumulating C (remin_C_ratio = 0 in the column). Overridden by DOM (TEPC) and
+        Heterotrophs (one rate, constant quotas)."""
+        rates = self._remineralization_rates()
+        if 'N' in rates:
+            rates['C'] = rates['N']
         return rates
 
     def update_val(self, C,
