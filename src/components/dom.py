@@ -262,10 +262,18 @@ class DOM(BaseOrg):
             pool = getattr(self, cur)
             setattr(self.sink_remineralization, cur, rates[cur] * pool if cur in rates and pool is not None else 0.)
 
+    def _bed_remineralization_rates(self):
+        """TEPC held in the bed breaks down at its water-column rate (get_sink_breakdown, computed earlier in
+        the timestep), mineralized there like the C of the other bed matter (BaseOrg._exchange_with_bed)."""
+        if self.name == 'TEPC':
+            return {'C': self.breakdown_specific_rate}
+        return super()._bed_remineralization_rates()
+
     def get_sink_breakdown(self, t_idx=None):
         """Calculate breakdown sinks"""
         if self.name == 'TEPC':
             self.sink_breakdown.C = self.rho_TEP * self.C + self.breakdown_rate * self.limT_array[t_idx] * self.C
+            self.breakdown_specific_rate = self.rho_TEP + self.breakdown_rate * self.limT_array[t_idx]  # [d-1], bed
         else:
             self.sink_breakdown.C = 0.
         self.sink_breakdown.N = 0.

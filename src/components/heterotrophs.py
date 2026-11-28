@@ -94,16 +94,31 @@ class Heterotrophs(BaseOrg):
         self.sink_lysis = Elms()
         self.sink_mortality = Elms()
         self.sink_vertical_loss = Elms()  # Vertical loss coupled to mineral flocs
+        # No remineralization closure in the water column; with coupled_remin_products, the biomass held in
+        # the bed is mineralized there (BaseOrg._exchange_with_bed, at one rate: _bed_remineralization_rates)
+        self.sink_remineralization = Elms()
+        self.sink_remineralization.C = self.sink_remineralization.N = self.sink_remineralization.P = 0.
+        self.sink_remineralization.Si = 0.
+        self.coupled_remin_products = None
 
         # Coupling links
         self.coupled_aggregate = None  # Link to Macroflocs for vertical dynamics
 
+    def _bed_remineralization_rates(self):
+        """Constant QN and QP: the biomass held in the bed is mineralized at ONE rate for C, N and P, the N rate
+        of the closure (as the C of the other bed matter). Per-currency rates would return the eroded biomass
+        with another composition and make the water-column quotas drift (QP -> 0 at the DIP rate)."""
+        rates = self._remineralization_rates()
+        return {cur: rates['N'] for cur in ('C', 'N', 'P')} if 'N' in rates else {}
+
     def set_coupling(self, coupled_targets,
                      coupled_consumers=None,
-                     coupled_aggregate=None):
+                     coupled_aggregate=None,
+                     coupled_remin_products=None):
         # Coupling links
         self.coupled_targets = coupled_targets  # preys (for zooplankton), but can also be OM
         self.coupled_consumers = coupled_consumers
+        self.coupled_remin_products = coupled_remin_products  # bed only (see __init__)
 
         self._attach_aggregate(coupled_aggregate)
 
