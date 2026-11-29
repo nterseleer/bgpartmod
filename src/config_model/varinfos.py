@@ -1013,7 +1013,7 @@ doutput = {"Phy_C": {'units': 'mmol C m-3',
 
            "kd_contrib_Flocs": {'units': 'm^{-1}',
                                 'munits': 'm^{-1}',
-                                'oprt': "model.components['Phy'].spm_surface_ratio * ("
+                                'oprt': "model.components['Phy'].spm_surface_ratio_kd * ("
                                         "model.components['Microflocs'].eps_kd * Microflocs_massconcentration "
                                         "+ model.components['Micro_in_Macro'].eps_kd * Micro_in_Macro_massconcentration)",
                                 'longname': 'Light attenuation from mineral flocs (free flocculi + flocculi in flocs)',
@@ -1021,14 +1021,14 @@ doutput = {"Phy_C": {'units': 'mmol C m-3',
 
            "kd_contrib_Microflocs": {'units': 'm^{-1}',
                                      'munits': 'm^{-1}',
-                                     'oprt': "model.components['Phy'].spm_surface_ratio "
+                                     'oprt': "model.components['Phy'].spm_surface_ratio_kd "
                                              "* model.components['Microflocs'].eps_kd * Microflocs_massconcentration",
                                      'longname': 'Light attenuation from free flocculi (SPM)',
                                      'cleanname': 'k_d^{Flocculi}'},
 
            "kd_contrib_Micro_in_Macro": {'units': 'm^{-1}',
                                          'munits': 'm^{-1}',
-                                         'oprt': "model.components['Phy'].spm_surface_ratio "
+                                         'oprt': "model.components['Phy'].spm_surface_ratio_kd "
                                                  "* model.components['Micro_in_Macro'].eps_kd * Micro_in_Macro_massconcentration",
                                          'longname': 'Light attenuation from flocculi in flocs (SPM)',
                                          'cleanname': r'k_d^{Flocculi\ in\ flocs}'},

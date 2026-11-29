@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 from scipy.special import exp1, gamma, gammaincc
 
 from ..core.base import BaseOrg, Elms
@@ -20,9 +21,12 @@ _M_EPS = 1e-6  # slope below which the exponential biomass profile is numericall
                # (gamma(s)*gammaincc(s,x) loses precision as s = m/kd -> 0).
 
 class Phyto(BaseOrg):
-    # Class-level default of the parameter added on 2026-11-12: a simulation pickled before it
-    # still resolves the derived kd_contrib_* variables, which read it from the component.
+    # Class-level defaults of the parameters added on 2026-11-12 / 2026-11-29: a simulation pickled
+    # before them still resolves the derived kd_contrib_* variables, which read them from the component.
     spm_surface_ratio = 1.0
+    spm_surface_ratio_seasonal_amp = 0.0
+    spm_surface_ratio_peak_doy = 353.
+    spm_surface_ratio_array = None
 
     def __init__(self,
                  mu_max=5.2,  # [d-1] Max C-specific photosynthesis rate at T_max (Kerimoglu22 from G97:
@@ -65,6 +69,11 @@ class Phyto(BaseOrg):
                  spm_surface_ratio=1.0,  # [-] SPM of the sunlit layer relative to the 0D SPM; scales the mineral
                                          # term of kd only (1 = homogeneous column). MOW1 water samples:
                                          # 0.58-0.75 by season (Silori25, Table 1)
+                 spm_surface_ratio_seasonal_amp=0.0,  # [-] seasonal amplitude of that ratio:
+                                         # r(t) = spm_surface_ratio + amp cos(2 pi (doy - peak_doy) / 365.25);
+                                         # 0 = constant. Silori25 Table 1 (surface / bottom GM): 0.093
+                 spm_surface_ratio_peak_doy=353.,  # day-of-year of the seasonal max of the ratio
+                                         # (Silori25 Table 1: winter max, summer min; fit 352.9)
                  prescribe_SPM_from_setup=False,  # Whether to use prescribed SPM from Setup (for BGC-only runs)
                  prescribed_SPM_eps_kd=0.066e3,  # [m² kg⁻¹] Light attenuation cross section for prescribed SPM
                  dt2=False,
@@ -127,6 +136,8 @@ class Phyto(BaseOrg):
         self.grazing_holling_exponent = grazing_holling_exponent
         self.eps_kd = eps_kd
         self.spm_surface_ratio = spm_surface_ratio
+        self.spm_surface_ratio_seasonal_amp = spm_surface_ratio_seasonal_amp
+        self.spm_surface_ratio_peak_doy = spm_surface_ratio_peak_doy
         self.prescribe_SPM_from_setup = prescribe_SPM_from_setup
         self.prescribed_SPM_eps_kd = prescribed_SPM_eps_kd
         self.dt2 = dt2
@@ -259,6 +270,28 @@ class Phyto(BaseOrg):
                 0.0,
                 self.biomass_profile_slope_base + self.biomass_profile_slope_seasonal_amp * seasonal_factor
             )
+            # Seasonal surface/0D SPM ratio r(t), on the same dates (None when constant: get_kd then
+            # keeps r folded into its cached cross sections).
+            if self.spm_surface_ratio_seasonal_amp:
+                self.spm_surface_ratio_array = self.spm_surface_ratio_on(self.setup.dates).astype(self.dtype)
+
+    @property
+    def spm_surface_ratio_kd(self):
+        """r as it enters kd, for the derived kd_contrib_* expressions of varinfos: the constant, or r(t)
+        as a Series on setup.dates (pandas aligns it on the output index, a subset of those dates)."""
+        if self.spm_surface_ratio_array is None:
+            return self.spm_surface_ratio
+        return pd.Series(self.spm_surface_ratio_array, index=self.setup.dates)
+
+    def spm_surface_ratio_on(self, dates):
+        """Surface/0D SPM ratio r at the given dates (DatetimeIndex): the constant spm_surface_ratio, or
+        spm_surface_ratio + amp cos(2 pi (doy - peak_doy) / 365.25), doy with its intra-day fraction."""
+        if not self.spm_surface_ratio_seasonal_amp:
+            return self.spm_surface_ratio
+        doy = (dates.day_of_year.to_numpy()
+               + (dates.hour * 3600 + dates.minute * 60 + dates.second).to_numpy() / 86400.0)
+        return self.spm_surface_ratio + self.spm_surface_ratio_seasonal_amp * np.cos(
+            2 * np.pi * (doy - self.spm_surface_ratio_peak_doy) / 365.25)
 
     def _spm_index(self, name):
         """Index of a mineral pool in coupled_SPM, or None when it is not coupled."""
@@ -411,14 +444,17 @@ class Phyto(BaseOrg):
         self.fnut = min(active_FQ) if active_FQ else 1.0
         self.sigm_fnut = 1. / (1. + np.exp(-(self.fnut - 0.2) * 30))
 
-    def get_kd(self):
+    def get_kd(self, t_idx=None):
         """Calculate light attenuation coefficient using cached eps_kd arrays (lazy init)."""
         # Lazy initialization: compute cache on first call (after all set_coupling done)
+        seasonal_r = self.spm_surface_ratio_array is not None
         if not self._eps_kds_cached:
             self._cached_eps_kds = np.array([x.eps_kd for x in self.coupled_light_attenuators])
-            # Light sees the SPM of the sunlit layer, not the 0D concentration: spm_surface_ratio
-            # is folded into the cached mineral cross sections (1.0 leaves them unchanged).
-            self._cached_spm_eps_kds = (self.spm_surface_ratio * np.array([x.eps_kd for x in self.coupled_SPM])
+            # Light sees the SPM of the sunlit layer, not the 0D concentration: a constant
+            # spm_surface_ratio is folded into the cached mineral cross sections (1.0 leaves them
+            # unchanged); a seasonal one multiplies them at each step.
+            self._cached_spm_eps_kds = ((1.0 if seasonal_r else self.spm_surface_ratio)
+                                        * np.array([x.eps_kd for x in self.coupled_SPM])
                                         if self.coupled_SPM else None)
             self._eps_kds_cached = True
 
@@ -429,7 +465,10 @@ class Phyto(BaseOrg):
         # SPM contribution (if applicable)
         if self.coupled_SPM:
             spm_masses = np.array([x.massconcentration for x in self.coupled_SPM])
-            self.kd += np.sum(self._cached_spm_eps_kds * spm_masses)
+            if seasonal_r:
+                self.kd += self.spm_surface_ratio_array[t_idx] * np.sum(self._cached_spm_eps_kds * spm_masses)
+            else:
+                self.kd += np.sum(self._cached_spm_eps_kds * spm_masses)
 
     def get_source_PP(self, t, t_idx=None):
         """Calculate primary production for Kerimoglu22 formulation.
@@ -446,7 +485,7 @@ class Phyto(BaseOrg):
         """
         # Optimization: Use pre-computed arrays for faster access
         self.PAR_t = self.setup.PAR_array[t_idx]
-        self.get_kd()
+        self.get_kd(t_idx)
 
         self.PC_max = self.mu_max * self.limNUT * self.limT
         H = self.setup.water_depth_array[t_idx]       # total water depth
