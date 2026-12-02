@@ -27,6 +27,11 @@ class Phyto(BaseOrg):
     spm_surface_ratio_seasonal_amp = 0.0
     spm_surface_ratio_peak_doy = 353.
     spm_surface_ratio_array = None
+    # Same for the Chl-synthesis option added on 2026-12-02 (a pickled simulation ran 'nitrogen').
+    chl_synthesis = 'nitrogen'
+    theta_min = 0.0
+    chl_regulation = 0.0
+    CHL_SYNTHESIS_MODES = ('nitrogen', 'carbon')
 
     def __init__(self,
                  mu_max=5.2,  # [d-1] Max C-specific photosynthesis rate at T_max (Kerimoglu22 from G97:
@@ -91,6 +96,12 @@ class Phyto(BaseOrg):
                                                       # Silori 2025 Fig 4b)
                  compound_production_factor=1.0,  # [-] lumped multiplier on realised production for
                                                   # 0D-unresolved processes; 1.0 = off
+                 chl_synthesis='nitrogen',  # what Chl synthesis is coupled to (see get_source_Chlprod):
+                                            # 'nitrogen' = N assimilation, Geider et al. (1998) as in
+                                            # Kerimoglu22; 'carbon' = assimilated C, Geider et al. (1997)
+                                            # as in ERSEM (Butenschoen et al. 2016, eq. 9-10)
+                 theta_min=0.0,  # [gChl molC-1] minimum Chl:C of the 'carbon' synthesis (ERSEM's
+                                 # q_minC:C); 0 = Geider et al. (1997)
                  ):
 
         super().__init__(dtype=dtype)
@@ -153,6 +164,10 @@ class Phyto(BaseOrg):
         self.biomass_profile_slope_seasonal_amp = biomass_profile_slope_seasonal_amp
         self.biomass_profile_slope_peak_doy = biomass_profile_slope_peak_doy
         self.compound_production_factor = compound_production_factor
+        if chl_synthesis not in self.CHL_SYNTHESIS_MODES:
+            raise ValueError(f"chl_synthesis must be one of {self.CHL_SYNTHESIS_MODES}, got {chl_synthesis!r}")
+        self.chl_synthesis = chl_synthesis
+        self.theta_min = theta_min
         # Effective biomass-profile slope per timestep (precomputed in set_coupling) and its
         # current value (diagnostic, set in get_source_PP).
         self.biomass_profile_slope_array = None
@@ -318,13 +333,15 @@ class Phyto(BaseOrg):
         # SOURCES
         self.get_source_PP(t, t_idx=t_idx)
         self.get_source_uptake()
-        self.get_source_Chlprod()
 
         # SINKS
         self.get_sink_lysis()
         self.get_sink_mortality(t, t_idx=t_idx)
         self.get_sink_exudation()
         self.get_sink_respiration()
+
+        # Chl synthesis last: the 'carbon' coupling needs the exudation (no sink reads it)
+        self.get_source_Chlprod()
 
         # SOURCE terms of the state equation
         self.C_sources = self.source_PP.C
@@ -545,14 +562,18 @@ class Phyto(BaseOrg):
             # effective irradiance Ī: 1 - exp(-a·Ī) = limI.
             # rho_Chl in [mgChl mmolN-1]; QN_max in [molN molC-1]; theta_max in
             # [mgChl mmolC-1], so theta_max/QN_max is in [mgChl mmolN-1].
+            # chl_regulation = P^C / (alpha^Chl theta I), Geider's regulatory ratio, in (0, 1]:
+            # 1 under light limitation, falling as photosynthesis saturates.
             if self.limI > 1e-6:
                 I_eff = -np.log(1.0 - self.limI) / a if self.limI < 1.0 else I_0
                 thetaC_safe = max(self.thetaC, 1e-9) if self.apply_numerical_protections else self.thetaC
                 denom = self.alpha * thetaC_safe * I_eff
-                rho_Chl_raw = self.theta_max / self.QN_max * (PC_geom * varinfos.molmass_C / denom)
+                self.chl_regulation = PC_geom * varinfos.molmass_C / denom
+                rho_Chl_raw = self.theta_max / self.QN_max * self.chl_regulation
                 self.rho_Chl = np.clip(rho_Chl_raw, 0., self.theta_max * 10) \
                     if self.apply_numerical_protections else rho_Chl_raw
             else:
+                self.chl_regulation = 0.
                 self.rho_Chl = 0.
 
         else:
@@ -564,6 +585,7 @@ class Phyto(BaseOrg):
             self.limI_upper_layer = 0.0
             self.limI_theoretical = 0.0
             self.PC = 0.0
+            self.chl_regulation = 0.0
             self.rho_Chl = 0.0
 
         C_safe = max(self.C, self._C_MIN) if self.apply_numerical_protections else self.C
@@ -594,15 +616,29 @@ class Phyto(BaseOrg):
 
     def get_source_Chlprod(self):
         """
-        Calculate chlorophyll production for Kerimoglu22 formulation.
-        dPhyChl = VN*rho_chl (without self.C)
-        rho_Chl is in [mgChl mmolN-1], source_uptake.N is in [mmolN m-3 d-1]
-        Hence [mgChl m-3 d-1] = [mgChl mmolN-1] * [mmolN m-3 d-1]
+        Chlorophyll synthesis [mgChl m-3 d-1]. Needs source_PP, source_uptake and sink_exudation.
+
+        'nitrogen' (Kerimoglu22, SI-1b and SI-12, after Geider et al. 1998): coupled to N assimilation,
+            dChl = rho_Chl * V_N,  rho_Chl = theta_max / QN_max * chl_regulation  [mgChl mmolN-1].
+        'carbon' (Geider et al. 1997, as ERSEM: Butenschoen et al. 2016, eq. 9-10): coupled to the C that
+            the cell keeps, i.e. production net of exudation (ERSEM excretes Chl in the same proportion as C,
+            eq. 11, so its net synthesis is on the assimilated C),
+            dChl = l_NP * phi * max(PP - E, 0),
+            phi = (theta_max - theta_min) * chl_regulation + theta_min   [mgChl mmolC-1],
+            l_NP = min of the RELATIVE N and P quotas (Droop; ERSEM eq. 240-242, minimum option).
+            In balanced growth Chl:C tends to l_NP * phi <= theta_max: theta_max at low light and nutrient
+            repletion, lower under saturating light or N/P stress. Si acts through production only, as in
+            ERSEM.
         """
-        if self.N is not None:
-            self.source_Chlprod.Chl = self.rho_Chl * self.source_uptake.N
-        else:
+        if self.N is None:
             self.source_Chlprod.Chl = 0.
+        elif self.chl_synthesis == 'carbon':
+            phi = (self.theta_max - self.theta_min) * self.chl_regulation + self.theta_min
+            l_NP = (min(self.limQUOTAmin.N, self.limQUOTAmin.P) if self.P is not None
+                    else self.limQUOTAmin.N)
+            self.source_Chlprod.Chl = l_NP * phi * max(self.source_PP.C - self.sink_exudation.C, 0.)
+        else:
+            self.source_Chlprod.Chl = self.rho_Chl * self.source_uptake.N
 
     def get_sink_lysis(self):
         # Lysis factor (SI-23): 5 % of lysrate when nutrient-replete, up to 100 % under nutrient
