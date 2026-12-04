@@ -58,7 +58,12 @@ class FlocProcesses:
 
     Shared by the three pools (Flocs._processes). Its parameters are those configured on
     Microflocs, except the vertical exchange ones (resuspension_mode, resuspension_rate,
-    resuspension_mass_rate, apply_settling), which are configured on Macroflocs.
+    resuspension_mass_rate, apply_settling, flocculi_settling), which are configured on Macroflocs.
+
+    Free flocculi do not settle by default (N_c = 1: Stokes velocity in D_P^2, negligible at
+    D_P = 5 um). With flocculi_settling, they settle at that velocity; the bed still returns
+    the eroded mass as flocs of the suspended size, so their settling moves flocculi from the
+    free to the bound pool through the bed (the organic matter is bound to the flocs only).
 
     Resuspension, with the excess shear stress EF = max(0, tau_b/tau_cr - 1) of Partheniades
     (1965), in one of two modes (Macroflocs resuspension_mode):
@@ -80,7 +85,7 @@ class FlocProcesses:
     # Properties of the floc population that every pool reports as a diagnostic
     COMMON_DIAGNOSTICS = ('alpha_FF', 'alpha_PP', 'alpha_PF', 'fyflocstrength', 'tau_cr',
                           'nf_fractal_dim', 'Ncnum', 'coupled_glue_C', 'q_exp_at_t',
-                          'growth_limiter', 'settling_vel_base', 'settling_vel',
+                          'growth_limiter', 'settling_vel_base', 'settling_vel', 'settling_vel_flocculi',
                           'erosion_factor', 'g_shear_rate_at_t', 'bed_shear_stress_at_t',
                           'water_depth_at_t', 'mu_water_at_t')
 
@@ -123,6 +128,7 @@ class FlocProcesses:
                                   else self.resuspension_rate) > 0
         self.m_P = np.pi / 6. * master.density * self.D_p ** 3   # [kg] mass of one flocculus
         self.apply_settling = macro.apply_settling
+        self.flocculi_settling = macro.flocculi_settling
         # Winterwerp settling velocity, the part independent of the viscosity (which
         # varies with T, Sharqawy et al. 2010): (1/18) g (rho_s - rho_w)
         self.settling_constant = (1.0 / 18.0) * 9.81 * (master.density - self.setup.rho_water)
@@ -209,8 +215,12 @@ class FlocProcesses:
         self.settling_vel_base = self.settling_vel = (
             self.settling_constant / mu * D_P ** (3.0 - n_f) * self.D_F ** (n_f - 1.0)
             * self.apply_settling)
+        # Free flocculi (N_c = 1, D_F = D_P): Stokes, in D_P^2 (Macroflocs flocculi_settling)
+        self.settling_vel_flocculi = (self.settling_constant / mu * D_P2 * self.apply_settling
+                                      if self.flocculi_settling else 0.0)
         if self.vertical_exchange:
             self.sedimentation = self.settling_vel * N_F / h
+            self.sedimentation_free = self.settling_vel_flocculi * N_P / h
             self.erosion_factor = max(0.0, tau_b / tau_cr - 1.0)
             if self.resuspension_mode == 'mass':
                 # the eroded mass, repacked into flocs of the suspended size
@@ -221,6 +231,7 @@ class FlocProcesses:
         else:
             # No resuspension: no vertical exchange at all
             self.sedimentation = self.resuspension = self.erosion_factor = 0.0
+            self.sedimentation_free = 0.0
         self.settling_loss = self.sedimentation - self.resuspension
         self.net_vertical_loss_rate = self.settling_loss / N_F if N_F > 0 else 0.0  # [s-1]
 
@@ -262,6 +273,7 @@ class Flocs(BaseStateVar):
     resuspension_mode = 'number'
     resuspension_mass_rate = 0.
     organic_bed_mass = None
+    flocculi_settling = False
 
     RESUSPENSION_MODES = ('number', 'mass')
 
@@ -311,6 +323,7 @@ class Flocs(BaseStateVar):
                  resuspension_rate = 0.,   # [# m-2 s-1] Erosion rate in flocs, 'number' mode (0 = no vertical exchange)
                  resuspension_mass_rate = 0.,  # [kg m-2 s-1] Erosion rate in mass, 'mass' mode (0 = no vertical exchange)
                  apply_settling = True, # Boolean. Whether to apply sediment settling
+                 flocculi_settling = False,  # Boolean. Free flocculi settle too (Stokes, D_P), see FlocProcesses
 
                  # Vertical coupling parameters for BGC components
                  resusp_ewma_alpha = 0.0,  # [-] α=0: fixed ratio (Option A), α>0: adaptive smoothing (Option B1)
@@ -355,6 +368,7 @@ class Flocs(BaseStateVar):
 
         self.settling_vel = None
         self.settling_vel_base = None
+        self.settling_vel_flocculi = None
         self.net_vertical_loss_rate = None  # [s-1] Net vertical loss rate for organic coupling
         self.g_shear_rate_at_t = None
         self.bed_shear_stress_at_t = None
@@ -403,6 +417,7 @@ class Flocs(BaseStateVar):
         self.resuspension_rate = resuspension_rate
         self.resuspension_mass_rate = resuspension_mass_rate
         self.apply_settling = apply_settling
+        self.flocculi_settling = flocculi_settling
         self.resusp_ewma_alpha = resusp_ewma_alpha
         self.organic_bed_mass = organic_bed_mass
         self.organomin_coupling_fraction = organomin_coupling_fraction
@@ -576,7 +591,8 @@ class Flocs(BaseStateVar):
         if self.name == 'Microflocs':
             self.sink_PP_collision = processes.PP_flocculi
             self.sink_PF_collision = processes.PF
-            sinks = self.sink_PP_collision + self.sink_PF_collision
+            self.sink_sedimentation = processes.sedimentation_free
+            sinks = self.sink_PP_collision + self.sink_PF_collision + self.sink_sedimentation
 
         elif self.name == 'Macroflocs':
             self.sink_FF_collision = processes.FF
