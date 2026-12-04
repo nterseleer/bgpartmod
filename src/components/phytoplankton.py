@@ -67,8 +67,8 @@ class Phyto(BaseOrg):
                  # Implicit copepod grazing closure term
                  A_E_grazing=0.65,  # [-] Activation energy for temperature scaling of grazing
                  T_ref_grazing=283.15,  # [K] Reference temperature for grazing (10°C)
-                 K_grazing=20.0,  # [mmol C m-3] Half-saturation constant for grazing (Michaelis-Menten)
-                 grazing_loss_max=0.0,  # [mmol C m-3 d-1] Maximum grazing loss rate (default: disabled)
+                 K_grazing=20.0,  # [mmol C m-3] Half-saturation constant for grazing (Michaelis-Menten) ; None = quadratic closure
+                 grazing_loss_max=0.0,  # [mmol C m-3 d-1] Maximum grazing loss rate (default: disabled) ; [m3 mmolC-1 d-1] if K_grazing is None
                  grazing_holling_exponent=1.0,  # [-] Holling exponent: 1.0=type II (MM), 2.0=type III (sigmoidal)
                  eps_kd=0.024,  # [m2 mmolC-1] Diffuse attenuation cross section of phytoplankton (Kerimoglu22)
                  spm_surface_ratio=1.0,  # [-] SPM of the sunlit layer relative to the 0D SPM; scales the mineral
@@ -656,10 +656,14 @@ class Phyto(BaseOrg):
 
     def get_sink_mortality(self, t, t_idx=None):
         # Optimization: Use pre-computed temperature limitation for grazing
-        n = self.grazing_holling_exponent
-        grazing_loss = (self.grazing_loss_max *
-                        self.limT_grazing_array[t_idx] *
-                        self.C**n / (self.K_grazing**n + self.C**n))
+        if self.K_grazing is None:
+            # Quadratic closure (limit K -> inf of Holling III): grazing_loss_max in m3 mmolC-1 d-1
+            grazing_loss = self.grazing_loss_max * self.limT_grazing_array[t_idx] * self.C * self.C
+        else:
+            n = self.grazing_holling_exponent
+            grazing_loss = (self.grazing_loss_max *
+                            self.limT_grazing_array[t_idx] *
+                            self.C**n / (self.K_grazing**n + self.C**n))
         self.sink_mortality.C = self.C * self.mortrate * self.limT + grazing_loss
         if self.N is not None:
             self.sink_mortality.N = self.sink_mortality.C * self.QN
