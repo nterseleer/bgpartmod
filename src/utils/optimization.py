@@ -452,9 +452,15 @@ class Optimization:
         return instance
 
     @classmethod
-    def resume_existing(cls, name: str) -> 'Optimization':
-        """Resume interrupted optimization from last generation."""
+    def resume_existing(cls, name: str, num_cpus: Optional[int] = None) -> 'Optimization':
+        """Resume interrupted optimization from last generation.
+
+        num_cpus: workers of the CURRENT allocation (default: those saved with the run). The
+        population size is always the saved one.
+        """
         instance = cls.load_existing(name)
+        if num_cpus:
+            instance.config['num_cpus'] = min(num_cpus, instance.config['population_size'])
 
         # Reconstruct state from results file
         df = pd.read_csv(instance.files['results'])
