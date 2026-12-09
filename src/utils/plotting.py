@@ -75,6 +75,14 @@ DEFAULT_COLORS = [
     '#9edae5',  # Light cyan
 ]
 
+
+def distinct_colors(n):
+    """n distinct colours, one per optimization: DEFAULT_COLORS while they suffice, else n samples
+    of a continuous map (slicing DEFAULT_COLORS silently fell short beyond 14 optimizations)."""
+    if n <= len(DEFAULT_COLORS):
+        return DEFAULT_COLORS[:n]
+    return list(plt.cm.turbo(np.linspace(0.05, 0.95, n)))
+
 # Line styles: 3 distinct styles to combine with 14 colors
 # Avoiding dot-only ':' style as it becomes too discrete
 # Using solid, dashed, and dash-dot for good visibility
@@ -2501,7 +2509,7 @@ def compare_optimizations(
 
     fig, axes = plt.subplots(nrows, ncols, figsize=figsize, squeeze=False)
 
-    colors = DEFAULT_COLORS[:n_opts]
+    colors = distinct_colors(n_opts)
 
     # Track which subplot has all optimizations (for legend placement)
     legend_col = None
@@ -2681,7 +2689,7 @@ def compare_optimization_scores(
         figsize = (max(10, 2.2 * ncols), 1.5 + 0.45 * n_opts)
     fig, axes = plt.subplots(1, ncols, figsize=figsize, squeeze=False, sharey=True)
     axes = axes[0]
-    colors = DEFAULT_COLORS[:n_opts]
+    colors = distinct_colors(n_opts)
     y_positions = np.arange(n_opts)
 
     def _panel(ax, values, title, span, hatched=()):
@@ -2783,7 +2791,7 @@ def compare_optim_values(
         figsize = (3.5 * ncols, max(4, 0.6 * n_opts) * nrows)
 
     fig, axes = plt.subplots(nrows, ncols, figsize=figsize, squeeze=False)
-    colors = DEFAULT_COLORS[:n_opts]
+    colors = distinct_colors(n_opts)
     y_positions = np.arange(n_opts)
 
     for idx, param in enumerate(parameters):
