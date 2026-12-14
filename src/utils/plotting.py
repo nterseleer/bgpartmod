@@ -2459,26 +2459,26 @@ def _load_processed_optimizations(optimizations: List[Union[Any, str, tuple]]) -
 
 
 def compare_optimizations(
-        optimizations: List[Union[Any, str]],
+        optimizations: List[Union[Any, str, tuple]],
         parameters: Optional[List[str]] = None,
         figsize: Optional[tuple] = None,
-        alpha: float = 0.1,
         savefig: bool = False,
         name: str = 'optim_comparison',
         use_ref_order: bool = True
 ) -> plt.Figure:
     """
-    Compare multiple optimizations with distribution and cost analysis.
+    Compare the parameter values explored by several optimizations.
 
-    Creates 2-row grid with one column per parameter:
-    - Row 1: Horizontal violin plots showing parameter distributions across optimizations
-    - Row 2: Parameter vs cost scatter plots (all optimizations overlaid)
+    One column per parameter, one horizontal box plot per optimization (first one at the top):
+    box = 25-75 %, line = median, whiskers = 5-95 % of all the valid individuals, every
+    generation pooled; star = best individual, dashed line = reference value. Only these
+    quantiles are drawn: optimizations hold several 1e5 individuals each, and a KDE or a
+    marker per individual makes the figure unusable.
 
     Args:
-        optimizations: List of Optimization objects or optimization names to load
+        optimizations: Optimization objects, names or (name, dir_suffix) tuples
         parameters: Parameters to compare (None = union of all optimized parameters)
         figsize: Figure size (None = auto-calculated based on number of parameters)
-        alpha: Scatter plot transparency
         savefig: Whether to save figure
         name: Base filename for saving
         use_ref_order: If True, sort parameters by ref_values order; if False, alphabetically
@@ -2499,107 +2499,71 @@ def compare_optimizations(
     n_params = len(parameters)
     n_opts = len(opts)
 
-    # Dynamic ncols = n_params (one column per parameter)
-    ncols = n_params
-    nrows = 1 #2
-
     # Auto-calculate figsize if not provided
     if figsize is None:
-        figsize = (max(16, 3.5 * ncols), 12)
+        figsize = (max(16, 3.5 * n_params), 12)
 
-    fig, axes = plt.subplots(nrows, ncols, figsize=figsize, squeeze=False)
+    fig, axes = plt.subplots(1, n_params, figsize=figsize, squeeze=False)
 
     colors = distinct_colors(n_opts)
 
-    # Track which subplot has all optimizations (for legend placement)
-    legend_col = None
+    # Invalid scores (badlnl) are left out of the boxes
+    valid_masks = [opt.df['cost_raw'] != opt.config.get('badlnl', -100000.) for opt in opts]
+    best_rows = [opt.df.loc[opt.df['cost'].idxmax()] for opt in opts]
 
     for col_idx, param in enumerate(parameters):
-        ax_violin = axes[0, col_idx]
+        ax = axes[0, col_idx]
 
-        # === ROW 1: HORIZONTAL Violin plot ===
-        violin_data = []
-        positions = []
-        opt_names = []
+        box_stats, positions = [], []
+        for i, (opt, valid_mask) in enumerate(zip(opts, valid_masks)):
+            if param in opt.df.columns and valid_mask.any():
+                whislo, q1, med, q3, whishi = np.percentile(
+                    opt.df.loc[valid_mask, param].values, [5, 25, 50, 75, 95])
+                box_stats.append(dict(whislo=whislo, q1=q1, med=med, q3=q3, whishi=whishi))
+                positions.append(i)
 
-        for i, opt in enumerate(opts):
-            if param in opt.df.columns:
-                # Filter out invalid scores (badlnl)
-                badlnl = opt.config.get('badlnl', -100000.)
-                valid_mask = opt.df['cost_raw'] != badlnl
-                values = opt.df.loc[valid_mask, param].values
+        if box_stats:
+            parts = ax.bxp(box_stats, positions=positions, orientation='horizontal', widths=0.35,
+                           patch_artist=True, showfliers=False, manage_ticks=False,
+                           medianprops=dict(color='black', linewidth=1.2))
+            for box, opt_idx in zip(parts['boxes'], positions):
+                box.set_facecolor(colors[opt_idx])
+                box.set_alpha(0.6)
 
-                if len(values) > 0:
-                    violin_data.append(values)
-                    positions.append(i)
-                    opt_names.append(opt.name)
-
-        if violin_data:
-            # Create HORIZONTAL violin plot (vert=False)
-            parts = ax_violin.violinplot(
-                violin_data,
-                positions=positions,
-                vert=False,
-                widths=0.7,
-                showmeans=True,
-                showextrema=True
-            )
-
-            # Color violin bodies
-            for i, pc in enumerate(parts['bodies']):
-                pc.set_facecolor(colors[positions[i]])
-                pc.set_alpha(0.6)
-
-            # Add jittered strip plot overlay
-            for i, values in enumerate(violin_data):
-                y_jitter = positions[i] + np.random.normal(0, 0.04, len(values))
-                ax_violin.scatter(values, y_jitter, alpha=alpha, s=10,
-                                c=colors[positions[i]], zorder=3, edgecolors='none')
-
-            # Add best value stars with annotations
-            for i, opt_idx in enumerate(positions):
-                opt = opts[opt_idx]
-                if param in opt.df.columns:
-                    best_idx = opt.df['cost'].idxmax()
-                    best_value = opt.df.loc[best_idx, param]
-                    ax_violin.scatter(best_value, opt_idx, marker='*', s=150,
-                                    c=colors[opt_idx], edgecolors='black',
-                                    linewidths=0.8, zorder=5)
-                    # Add value annotation above the star (smart formatting)
-                    # Use scientific notation if value is very small or very large
-                    if abs(best_value) < 0.01 or abs(best_value) > 1000:
-                        value_text = f'{best_value:.2e}'
-                    else:
-                        value_text = f'{best_value:.2f}'
-                    ax_violin.text(best_value, opt_idx - 0.2, value_text,
-                                 fontsize=9, ha='center', va='top',
-                                 color=colors[opt_idx], weight='bold',
-                                 bbox=dict(boxstyle='round,pad=0.3', facecolor='white',
-                                          edgecolor='none', alpha=0.7))
+        # Best individual: star, value written above the box
+        for opt_idx in positions:
+            best_value = best_rows[opt_idx][param]
+            ax.scatter(best_value, opt_idx, marker='*', s=150, color=colors[opt_idx],
+                       edgecolors='black', linewidths=0.8, zorder=5)
+            # Use scientific notation if value is very small or very large
+            if abs(best_value) < 0.01 or abs(best_value) > 1000:
+                value_text = f'{best_value:.2e}'
+            else:
+                value_text = f'{best_value:.2f}'
+            ax.text(best_value, opt_idx - 0.2, value_text, fontsize=9, ha='center', va='bottom',
+                    color=colors[opt_idx], weight='bold',
+                    bbox=dict(boxstyle='round,pad=0.3', facecolor='white',
+                              edgecolor='none', alpha=0.7))
 
         # Get parameter info for labels and reference
         param_info = varinfos.ref_values.get(param, {})
         ref_value = param_info.get('reference_value')
         symbol = param_info.get('symbol')  # sans symbole : nom brut, pas de mathtext
 
-        # Add reference line (vertical for horizontal violins)
         if ref_value is not None:
-            ax_violin.axvline(ref_value, color='blue', linestyle='--',
-                            alpha=0.7, linewidth=1.5, label='Reference')
+            ax.axvline(ref_value, color='blue', linestyle='--',
+                       alpha=0.7, linewidth=1.5, label='Reference')
 
-        ax_violin.set_title(fns.cleantext(symbol) if symbol else param, fontsize=10)
-        ax_violin.set_yticks(range(n_opts))
-        ax_violin.set_yticklabels([opt.name for opt in opts], fontsize=7)
-        ax_violin.tick_params(labelsize=7)
-        ax_violin.grid(axis='x', alpha=0.3)
-        ax_violin.invert_yaxis()  # Invert to have first optimization at top
-
-        # Hide x tick labels for all violins (redundant with scatter plots below)
-        ax_violin.tick_params(labelbottom=False)
+        ax.set_title(fns.cleantext(symbol) if symbol else param, fontsize=10)
+        ax.set_yticks(range(n_opts))
+        ax.set_yticklabels([opt.name for opt in opts], fontsize=7)
+        ax.set_ylim(n_opts - 0.5, -0.5)  # first optimization at the top, rows aligned across columns
+        ax.tick_params(labelsize=7)
+        ax.grid(axis='x', alpha=0.3)
 
         # Hide y tick labels except for first column
         if col_idx > 0:
-            ax_violin.tick_params(labelleft=False)
+            ax.tick_params(labelleft=False)
 
     plt.tight_layout()
 
